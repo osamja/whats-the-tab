@@ -59,6 +59,9 @@ services:
     command: ["python", "manage.py", "runworker"]
     restart: unless-stopped
     stop_grace_period: 11m
+    # Fail over sooner when a Vast worker drops outbound TCP connection attempts.
+    sysctls:
+      net.ipv4.tcp_syn_retries: "2"
     environment:
       <<: *linode-runtime
       VAST_ENDPOINT_NAME: "${VAST_ENDPOINT_NAME:-deployment-whats-the-tab-linode-retry}"
