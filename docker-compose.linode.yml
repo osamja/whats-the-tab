@@ -65,7 +65,7 @@ services:
     environment:
       <<: *linode-runtime
       VAST_CHUNK_PROGRESS: "${VAST_CHUNK_PROGRESS:-false}"
-      VAST_ENDPOINT_NAME: "${VAST_ENDPOINT_NAME:-deployment-whats-the-tab-linode-retry}"
+      VAST_ENDPOINT_NAME: "${VAST_ENDPOINT_NAME:-deployment-whats-the-tab-linode-progress}"
       VAST_API_KEY: "${VAST_API_KEY:?Set VAST_API_KEY}"
     depends_on:
       web:
@@ -76,7 +76,7 @@ services:
     environment:
       <<: *linode-runtime
       VAST_CHUNK_PROGRESS: "${VAST_CHUNK_PROGRESS:-false}"
-      VAST_ENDPOINT_NAME: "${VAST_SECONDARY_ENDPOINT_NAME:-${VAST_ENDPOINT_NAME:-deployment-whats-the-tab-linode-retry}}"
+      VAST_ENDPOINT_NAME: "${VAST_SECONDARY_ENDPOINT_NAME:-${VAST_ENDPOINT_NAME:-deployment-whats-the-tab-linode-progress}}"
       VAST_API_KEY: "${VAST_API_KEY:?Set VAST_API_KEY}"
 
 volumes:

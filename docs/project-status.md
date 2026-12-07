@@ -1,19 +1,34 @@
 # Project Status & Roadmap
 
-_Last updated: 2026-11-24_
+_Last updated: 2026-12-07_
 
 ## Live Production Architecture
 
-- **Frontend:** [pyaar.ai](https://pyaar.ai) (`pyaar-ai-website` @ `abbafbe`, automatic retry UI).
+- **Frontend:** [pyaar.ai](https://pyaar.ai) (`pyaar-ai-website` @ `a80afda`, measured chunk progress).
 - **Web & Queue Tier (Linode):** Docker Compose stack (`whatsthetab-linode`):
   - `web` (Django + gunicorn + Redis subscriber, port `127.0.0.1:18009`)
-  - `dispatcher` & `dispatcher_secondary` (`manage.py runworker`, both targeting `deployment-whats-the-tab-linode-retry`)
+  - `dispatcher` & `dispatcher_secondary` (`manage.py runworker`, both targeting `deployment-whats-the-tab-linode-progress`)
   - `postgres:15-alpine` & `redis:7-alpine` (AOF enabled)
   - Private Linode Object Storage (`SERVE_MEDIA=False`, presigned URLs signed per job claim)
 - **GPU Inference Tier (Vast.ai Serverless):**
-  - Active deployment: `6147` (`whats-the-tab`, `tag=linode-retry`, endpoint `45874` / `deployment-whats-the-tab-linode-retry`)
+  - Active deployment: `6744` (`whats-the-tab`, `tag=linode-progress`, endpoint `47990` / `deployment-whats-the-tab-linode-progress`)
   - Worker image: `ghcr.io/osamja/whats-the-tab-worker@sha256:afbb981d488f3cf165cf641274424e2dd0cfb1d8f13f295c72dd451c4eaeeaea`
   - Scaling: `max_workers=4`, `min_load=500`, `cold_workers=2`, `cold_mult=3.0` (2 warm RTX 3060s at ~$0.0644/hr each + 2 cold standby RTX 3060s)
+
+## Production releases
+
+The Linode user's crontab runs `scripts/deploy-linode-main.sh` once a minute
+for each repository. The frontend builds from a clean archive of its GitHub
+`main` revision and publishes after a successful build. Backend promotion
+requires the test job on the matching `main` commit to pass. Deployed SHAs
+and logs are in `~/.local/state/pyaar-deploy/{frontend,backend}.{rev,log}`.
+For GPU releases the script uses the serving endpoint's deployment and
+submits the worker image workflow for changes to inference dependencies.
+GPU rollout also depends on Vast reporting the new version healthy.
+
+On Dec 7, the production browser displayed intermediate counts during a
+30-chunk transcription and downloaded the MIDI. The previous Vast
+deployment, `6147`, was stopped after cutover.
 
 ## Recent Milestones
 
