@@ -18,10 +18,13 @@ _Last updated: 2026-12-07_
 ## Production releases
 
 The Linode user's crontab runs `scripts/deploy-linode-main.sh` once a minute
-for each repository. The frontend builds from a clean archive of its GitHub
-`main` revision and publishes after a successful build. Backend promotion
-requires the test job on the matching `main` commit to pass. Deployed SHAs
-and logs are in `~/.local/state/pyaar-deploy/{frontend,backend}.{rev,log}`.
+for each repository. Both `whats-the-tab` and `pyaar-ai-website` run GitHub
+Actions CI on `main` and automatically create a CalVer GitHub Release
+(`vYYYY.MM.DD.<run_number>`) with generated release notes on every green push.
+Frontend promotion requires the `build-test` CI job to pass, then builds from
+a clean archive of `main` and publishes after a live smoke check. Backend
+promotion requires the `test` CI job to pass. Deployed SHAs and logs are in
+`~/.local/state/pyaar-deploy/{frontend,backend}.{rev,log}`.
 For GPU releases the script uses the serving endpoint's deployment and
 submits the worker image workflow for changes to inference dependencies.
 GPU rollout waits until the endpoint is active with ready non-outdated

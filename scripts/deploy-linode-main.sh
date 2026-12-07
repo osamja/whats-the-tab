@@ -22,7 +22,19 @@ trap 'rm -rf -- "$release"' EXIT
 git -C "$repo" archive "$rev" | tar -x -C "$release"
 cd "$release"
 
+changed() { ! git -C "$repo" diff --quiet "$previous" "$rev" -- "$@"; }
+
 if [[ "$component" == frontend ]]; then
+  # Only promote a revision whose frontend CI build-test job passed.
+  run=$(gh run list -R zubyj/pyaar-ai-website --workflow ci.yml --commit "$rev" --event push --limit 1 --json databaseId --jq '.[0].databaseId // empty')
+  [[ -n "$run" ]] || exit 0
+  result=$(gh api "repos/zubyj/pyaar-ai-website/actions/runs/$run/jobs" --jq '.jobs[] | select(.name=="build-test") | .conclusion')
+  [[ "$result" == success ]] || exit 0
+  if ! changed . ':(exclude).github/**' ':(exclude)scripts/**' ':(exclude)*.md'; then
+    printf '%s\n' "$rev" > "$state/frontend.rev.next"
+    mv "$state/frontend.rev.next" "$state/frontend.rev"
+    exit 0
+  fi
   ln -s "$site/.env.local" .env.local
   npm ci --no-audit --no-fund
   CI=true npm run build
@@ -45,13 +57,12 @@ if [[ "$component" == frontend ]]; then
   fi
 else
   # Only promote a revision whose backend test job passed.
-  run=$(gh run list -R osamja/whats-the-tab --workflow ci.yml --commit "$rev" --event push --limit 1 --json databaseId --jq '.[0].databaseId')
+  run=$(gh run list -R osamja/whats-the-tab --workflow ci.yml --commit "$rev" --event push --limit 1 --json databaseId --jq '.[0].databaseId // empty')
   [[ -n "$run" ]] || exit 0
   result=$(gh api "repos/osamja/whats-the-tab/actions/runs/$run/jobs" --jq '.jobs[] | select(.name=="test") | .conclusion')
   [[ "$result" == success ]] || exit 0
   compose=(docker compose -p whatsthetab-linode --env-file "$backend/.env"
     --env-file "$HOME/.config/whatsthetab-linode/database.env" -f docker-compose.yml -f docker-compose.linode.yml)
-  changed() { ! git -C "$repo" diff --quiet "$previous" "$rev" -- "$@"; }
   if ! changed . ':(exclude)docs/**' ':(exclude)scripts/**' ':(exclude).github/**' ':(exclude)*.md'; then
     printf '%s\n' "$rev" > "$state/backend.rev.next"
     mv "$state/backend.rev.next" "$state/backend.rev"
