@@ -61,7 +61,14 @@ else
   prior_release=$(readlink "$state/backend-current" || true)
   worker_image_inputs=(Dockerfile pyproject.toml uv.lock pytorch_mt3 transcribeapp/tasks.py transcribeapp/ml_pytorch.py)
   if changed "${worker_image_inputs[@]}" deploy/vast/deployment.py deploy/vast/requirements.txt; then
-    current_image=$(docker exec whatsthetab-linode-dispatcher-1 vastai show deployment 6147 --raw | python3 -c 'import json,sys; print(json.load(sys.stdin)["image"])')
+    # Track the GPU pool that the dispatchers actually use after a cutover.
+    endpoint_name=$(docker exec whatsthetab-linode-dispatcher-1 printenv VAST_ENDPOINT_NAME)
+    endpoint_id=$(docker exec whatsthetab-linode-dispatcher-1 vastai show endpoints --raw |
+      python3 -c 'import json,sys; print(next(x["id"] for x in json.load(sys.stdin) if x["endpoint_name"]==sys.argv[1]))' "$endpoint_name")
+    deployment=$(docker exec whatsthetab-linode-dispatcher-1 vastai show deployments --raw |
+      python3 -c 'import json,sys; x=next(x for x in json.load(sys.stdin) if x["endpoint_id"]==int(sys.argv[1])); print(x["id"],x["tag"])' "$endpoint_id")
+    read -r deployment_id deployment_tag <<< "$deployment"
+    current_image=$(docker exec whatsthetab-linode-dispatcher-1 vastai show deployment "$deployment_id" --raw | python3 -c 'import json,sys; print(json.load(sys.stdin)["image"])')
     if changed "${worker_image_inputs[@]}"; then
       worker_image="ghcr.io/osamja/whats-the-tab-worker:$rev"
       if ! docker manifest inspect "$worker_image" >/dev/null 2>&1; then
@@ -80,7 +87,7 @@ else
   if [[ -n "${worker_image:-}" ]]; then
     docker run --rm --env-file <(grep '^VAST_API_KEY=' "$backend/.env") \
       -v "$release/deploy:/provision/deploy:ro" -w /provision \
-      -e VAST_DEPLOYMENT_NAME=whats-the-tab -e VAST_DEPLOYMENT_TAG=linode-retry \
+      -e VAST_DEPLOYMENT_NAME=whats-the-tab -e VAST_DEPLOYMENT_TAG="$deployment_tag" \
       -e VAST_WORKER_IMAGE="$worker_image" -e 'VAST_GPU_NAME=RTX 3060,GTX 1080 Ti' \
       -e VAST_MAX_WORKERS=4 -e VAST_MIN_LOAD=500 -e VAST_COLD_WORKERS=2 \
       -e VAST_AUDIO_HOST=whats-the-tab-media.us-lax-4.linodeobjects.com \
@@ -93,7 +100,7 @@ else
     # until the new workers have passed Vast's rollout health checks.
     ready=false
     for ((attempt=0; attempt<90; attempt++)); do
-      if docker exec whatsthetab-linode-dispatcher-1 vastai show deployment 6147 --raw |
+      if docker exec whatsthetab-linode-dispatcher-1 vastai show deployment "$deployment_id" --raw |
         python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if d["current_version_id"] and d["current_version_id"]==d["last_healthy_version_id"] else 1)'; then
         ready=true
         break
