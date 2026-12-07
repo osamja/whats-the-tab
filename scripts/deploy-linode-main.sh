@@ -1,0 +1,117 @@
+#!/usr/bin/env bash
+# Run on the production Linode with the component name (frontend or backend).
+set -euo pipefail
+component=${1:?expected frontend or backend}
+state="$HOME/.local/state/pyaar-deploy"
+site="$HOME/workspace/pyaar-ai-website"
+backend="$HOME/workspace/whats-the-tab"
+mkdir -p "$state"
+exec 9>"$state/$component.lock"
+flock -n 9 || exit 0
+case "$component" in
+  frontend) repo="$site" ;;
+  backend) repo="$backend" ;;
+  *) exit 2 ;;
+esac
+git -C "$repo" fetch -q origin refs/heads/main:refs/remotes/origin/main
+rev=$(git -C "$repo" rev-parse refs/remotes/origin/main)
+previous=$(cat "$state/$component.rev")
+[[ "$rev" != "$previous" ]] || exit 0
+release=$(mktemp -d "$state/$component-release.XXXXXX")
+trap 'rm -rf -- "$release"' EXIT
+git -C "$repo" archive "$rev" | tar -x -C "$release"
+cd "$release"
+
+if [[ "$component" == frontend ]]; then
+  ln -s "$site/.env.local" .env.local
+  npm ci --no-audit --no-fund
+  CI=true npm run build
+  exec 8>"$site/.frontend-deploy.lock"
+  flock 8
+  root="$site/build"
+  cp "$root/index.html" previous.html
+  cp "$root/asset-manifest.json" previous.json
+  rsync -a --exclude=/index.html --exclude=/asset-manifest.json build/ "$root/"
+  publish() {
+    install -m644 "$1" "$root/.$2.next"
+    mv -f "$root/.$2.next" "$root/$2"
+  }
+  publish build/asset-manifest.json asset-manifest.json
+  publish build/index.html index.html
+  if ! curl -fsS --max-time 20 https://pyaar.ai/ | cmp -s build/index.html -; then
+    publish previous.json asset-manifest.json
+    publish previous.html index.html
+    exit 1
+  fi
+else
+  # Only promote a revision whose backend test job passed.
+  run=$(gh run list -R osamja/whats-the-tab --workflow ci.yml --commit "$rev" --event push --limit 1 --json databaseId --jq '.[0].databaseId')
+  [[ -n "$run" ]] || exit 0
+  result=$(gh api "repos/osamja/whats-the-tab/actions/runs/$run/jobs" --jq '.jobs[] | select(.name=="test") | .conclusion')
+  [[ "$result" == success ]] || exit 0
+  compose=(docker compose -p whatsthetab-linode --env-file "$backend/.env"
+    --env-file "$HOME/.config/whatsthetab-linode/database.env" -f docker-compose.yml -f docker-compose.linode.yml)
+  changed() { ! git -C "$repo" diff --quiet "$previous" "$rev" -- "$@"; }
+  if ! changed . ':(exclude)docs/**' ':(exclude)scripts/**' ':(exclude).github/**' ':(exclude)*.md'; then
+    printf '%s\n' "$rev" > "$state/backend.rev.next"
+    mv "$state/backend.rev.next" "$state/backend.rev"
+    exit 0
+  fi
+  # Keep the deployed Compose definition available after this run for diagnostics.
+  prior_release=$(readlink "$state/backend-current" || true)
+  worker_image_inputs=(Dockerfile pyproject.toml uv.lock pytorch_mt3 transcribeapp/tasks.py transcribeapp/ml_pytorch.py)
+  if changed "${worker_image_inputs[@]}" deploy/vast/deployment.py deploy/vast/requirements.txt; then
+    current_image=$(docker exec whatsthetab-linode-dispatcher-1 vastai show deployment 6147 --raw | python3 -c 'import json,sys; print(json.load(sys.stdin)["image"])')
+    if changed "${worker_image_inputs[@]}"; then
+      worker_image="ghcr.io/osamja/whats-the-tab-worker:$rev"
+      if ! docker manifest inspect "$worker_image" >/dev/null 2>&1; then
+        existing=$(gh run list -R osamja/whats-the-tab --workflow worker-image.yml --commit "$rev" --limit 1 --json databaseId --jq '.[0].databaseId')
+        if [[ -z "$existing" ]]; then
+          gh workflow run worker-image.yml -R osamja/whats-the-tab --ref main
+        fi
+        exit 0
+      fi
+    else
+      worker_image="$current_image"
+    fi
+  fi
+  "${compose[@]}" build web dispatcher dispatcher_secondary
+  "${compose[@]}" up --no-build --no-deps -d --wait web
+  if [[ -n "${worker_image:-}" ]]; then
+    docker run --rm --env-file <(grep '^VAST_API_KEY=' "$backend/.env") \
+      -v "$release/deploy:/provision/deploy:ro" -w /provision \
+      -e VAST_DEPLOYMENT_NAME=whats-the-tab -e VAST_DEPLOYMENT_TAG=linode-retry \
+      -e VAST_WORKER_IMAGE="$worker_image" -e 'VAST_GPU_NAME=RTX 3060,GTX 1080 Ti' \
+      -e VAST_MAX_WORKERS=4 -e VAST_MIN_LOAD=500 -e VAST_COLD_WORKERS=2 \
+      -e VAST_AUDIO_HOST=whats-the-tab-media.us-lax-4.linodeobjects.com \
+      -e VAST_PROGRESS_URL=https://pyaar.ai/transcribe/progress/ \
+      --entrypoint uv whatsthetab-linode-dispatcher run --no-project --python 3.12 \
+      --with-requirements deploy/vast/requirements.txt python -m deploy.vast.deployment
+  fi
+  if [[ -n "${worker_image:-}" ]]; then
+    # A registration is asynchronous. Keep compatible dispatchers serving
+    # until the new workers have passed Vast's rollout health checks.
+    ready=false
+    for ((attempt=0; attempt<90; attempt++)); do
+      if docker exec whatsthetab-linode-dispatcher-1 vastai show deployment 6147 --raw |
+        python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if d["current_version_id"] and d["current_version_id"]==d["last_healthy_version_id"] else 1)'; then
+        ready=true
+        break
+      fi
+      sleep 20
+    done
+    [[ "$ready" == true ]] || exit 1
+  fi
+  for service in dispatcher dispatcher_secondary; do
+    "${compose[@]}" up --no-build --no-deps -d "$service"
+  done
+  curl -fsS --retry 4 --max-time 10 https://pyaar.ai/transcribe/ready/ >/dev/null
+  ln -sfn "$release" "$state/backend-current"
+  trap - EXIT
+  if [[ "$prior_release" == "$state"/backend-release.* && "$prior_release" != "$release" ]]; then
+    rm -rf -- "$prior_release"
+  fi
+fi
+printf '%s\n' "$rev" > "$state/$component.rev.next"
+mv "$state/$component.rev.next" "$state/$component.rev"
+echo "Deployed $component $rev"
