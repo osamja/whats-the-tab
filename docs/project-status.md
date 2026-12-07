@@ -24,11 +24,13 @@ requires the test job on the matching `main` commit to pass. Deployed SHAs
 and logs are in `~/.local/state/pyaar-deploy/{frontend,backend}.{rev,log}`.
 For GPU releases the script uses the serving endpoint's deployment and
 submits the worker image workflow for changes to inference dependencies.
-GPU rollout also depends on Vast reporting the new version healthy.
+GPU rollout waits until the endpoint is active with ready non-outdated
+workers on the target image, no rollout transitions remain in flight, and
+a live benchmark inference probe returns a valid MIDI payload.
 
 On Dec 7, the production browser displayed intermediate counts during a
 30-chunk transcription and downloaded the MIDI. The previous Vast
-deployment, `6147`, was stopped after cutover.
+deployment, `6147`, and its stopped instances were deleted after cutover.
 
 ## Recent Milestones
 
