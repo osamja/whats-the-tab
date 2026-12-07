@@ -96,14 +96,91 @@ else
       --with-requirements deploy/vast/requirements.txt python -m deploy.vast.deployment
   fi
   if [[ -n "${worker_image:-}" ]]; then
-    # A registration is asynchronous. Keep compatible dispatchers serving
-    # until the new workers have passed Vast's rollout health checks.
+    # A registration is asynchronous and Vast does not reliably populate
+    # last_healthy_version_id. Keep compatible dispatchers serving until the
+    # endpoint has ready non-outdated workers on the target image, no rollout
+    # transitions remain in flight, and a benchmark inference probe returns MIDI.
+    sleep 10
     ready=false
     for ((attempt=0; attempt<90; attempt++)); do
-      if docker exec whatsthetab-linode-dispatcher-1 vastai show deployment "$deployment_id" --raw |
-        python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if d["current_version_id"] and d["current_version_id"]==d["last_healthy_version_id"] else 1)'; then
-        ready=true
-        break
+      if ! dep_json=$(docker exec whatsthetab-linode-dispatcher-1 vastai show deployment "$deployment_id" --raw); then
+        sleep 20
+        continue
+      fi
+      if ! workers_json=$(docker exec whatsthetab-linode-dispatcher-1 vastai get endpt-workers "$endpoint_id" --raw); then
+        sleep 20
+        continue
+      fi
+      if ! instances_json=$(docker exec whatsthetab-linode-dispatcher-1 vastai show instances --raw); then
+        sleep 20
+        continue
+      fi
+      if python3 - "$dep_json" "$workers_json" "$instances_json" "$worker_image" <<'PY'
+import json, sys
+
+dep = json.loads(sys.argv[1])
+workers = json.loads(sys.argv[2])
+instances = {x["id"]: x for x in json.loads(sys.argv[3])}
+expected_image = sys.argv[4]
+
+if dep.get("endpoint_state") != "active":
+    sys.exit(1)
+if dep.get("image") != expected_image:
+    sys.exit(1)
+
+active_ready = [
+    w for w in workers
+    if w.get("status") in ("idle", "running")
+    and w.get("ready_ever")
+    and not w.get("outdated")
+]
+if not active_ready:
+    sys.exit(1)
+
+transitional_states = {"pending", "creating", "created", "loading", "model_loading", "destroying"}
+for w in workers:
+    status = w.get("status")
+    if status in transitional_states or w.get("replaces_worker_id"):
+        sys.exit(1)
+    if w.get("outdated") and status not in ("stopped", "exited", "unavail"):
+        sys.exit(1)
+
+for w in active_ready:
+    inst = instances.get(w["id"])
+    if inst and inst.get("actual_status") == "running" and inst.get("image_uuid") != expected_image:
+        sys.exit(1)
+PY
+      then
+        if docker exec -i -e "VAST_ENDPOINT_NAME=$endpoint_name" whatsthetab-linode-dispatcher-1 python - <<'PY'
+import asyncio, base64, os, sys
+from vastai import Serverless
+
+async def probe():
+    async with Serverless(api_key=os.environ["VAST_API_KEY"]) as client:
+        endpoint = await client.get_endpoint(os.environ["VAST_ENDPOINT_NAME"])
+        result = await asyncio.wait_for(
+            endpoint.request(
+                "/remote/transcribe",
+                {"kwargs": {"audio_url": None, "progress_token": None}},
+                retry=False,
+            ),
+            60,
+        )
+        if result.get("status") != 200:
+            return False
+        ok = ((result.get("response") or {}).get("result") or {}).get("ok")
+        return isinstance(ok, str) and base64.b64decode(ok).startswith(b"MThd")
+
+try:
+    sys.exit(0 if asyncio.run(probe()) else 1)
+except Exception as exc:
+    print(f"Vast probe attempt failed: {type(exc).__name__}", file=sys.stderr)
+    sys.exit(1)
+PY
+        then
+          ready=true
+          break
+        fi
       fi
       sleep 20
     done
