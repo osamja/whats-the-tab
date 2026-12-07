@@ -466,6 +466,30 @@ def metrics(request):
 
 
 @csrf_exempt
+def worker_progress(request):
+    if request.method != "POST":
+        return JsonResponse({"error": "POST required"}, status=405)
+    try:
+        token = uuid.UUID(request.headers.get("X-Progress-Token", ""))
+    except ValueError:
+        return JsonResponse({"error": "Invalid progress token"}, status=403)
+    try:
+        current = int(request.POST["current"])
+        total = int(request.POST["total"])
+        if not 0 <= current <= total <= 2**31 - 1 or total == 0:
+            raise ValueError
+    except (KeyError, ValueError):
+        return JsonResponse({"error": "Invalid chunk counts"}, status=400)
+
+    # Each claim receives a new capability. Ignore superseded and out-of-order reports.
+    AudioMIDI.objects.filter(
+        progress_token=token, current_chunk__lte=current, total_chunks__in=(0, total),
+        status__in=(AudioMIDI.Status.QUEUED, AudioMIDI.Status.PROCESSING),
+    ).update(current_chunk=current, total_chunks=total)
+    return JsonResponse({"ok": True})
+
+
+@csrf_exempt
 def audio_status(request, audio_midi_id):
     if not _api_request_is_authorized(request):
         return _api_unauthorized_response()

@@ -46,16 +46,19 @@ def _extract_invalid_audio(value):
     return None
 
 
-async def _request_transcription(audio_url):
+async def _request_transcription(audio_url, progress_token=None):
     from vastai import Serverless
 
     try:
         async with asyncio.timeout(600):
             async with Serverless(api_key=settings.VAST_API_KEY) as serverless:
                 endpoint = await serverless.get_endpoint(settings.VAST_ENDPOINT_NAME)
+                kwargs = {"audio_url": audio_url}
+                if progress_token:
+                    kwargs["progress_token"] = str(progress_token)
                 response = await endpoint.request(
                     "/remote/transcribe",
-                    {"kwargs": {"audio_url": audio_url}},
+                    {"kwargs": kwargs},
                     retry=False,
                 )
     except TimeoutError:
@@ -77,7 +80,7 @@ async def _request_transcription(audio_url):
     return value
 
 
-def transcribe_via_vast(task_id, output_dir):
+def transcribe_via_vast(task_id, output_dir, progress_token=None):
     from mido import MidiFile
 
     from .models import AudioMIDI
@@ -91,7 +94,7 @@ def transcribe_via_vast(task_id, output_dir):
     if parsed_url.scheme != "https" or not parsed_url.netloc or not parsed_url.query:
         raise RuntimeError("Vast inference requires a presigned HTTPS audio URL")
 
-    encoded_midi = asyncio.run(_request_transcription(audio_url))
+    encoded_midi = asyncio.run(_request_transcription(audio_url, progress_token))
     try:
         midi = base64.b64decode(encoded_midi, validate=True)
         parsed_midi = MidiFile(file=io.BytesIO(midi))

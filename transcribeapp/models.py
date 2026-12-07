@@ -24,6 +24,7 @@ class AudioMIDI(models.Model):
         choices=Status.choices,
         default=Status.PENDING,
     )
+    progress_token = models.UUIDField(null=True, unique=True, editable=False)
     current_chunk = models.IntegerField(default=0)
     total_chunks = models.IntegerField(default=0)
     error_message = models.TextField(blank=True, default="")

@@ -7,6 +7,7 @@ import math
 import os
 import struct
 import tempfile
+import time
 import wave
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -36,6 +37,7 @@ image.venv("/app/.venv").require(gpu_requirement, num_gpus == 1)
 image.env(
     VAST_DEPLOYMENT_NAME=deployment_name,
     VAST_AUDIO_HOST=os.getenv("VAST_AUDIO_HOST", ""),
+    VAST_PROGRESS_URL=os.getenv("VAST_PROGRESS_URL", ""),
     MAX_AUDIO_DURATION_SECONDS=os.getenv("MAX_AUDIO_DURATION_SECONDS", "600"),
 )
 app.configure_autoscaling(
@@ -113,7 +115,31 @@ def _write_benchmark_audio(path):
         audio.writeframes(samples)
 
 
-def _transcribe(audio_url):
+def _progress_reporter(token):
+    url = os.environ.get("VAST_PROGRESS_URL", "")
+    if not token or not url or urlsplit(url).scheme != "https":
+        return None
+    next_report = 0.0
+
+    def report(current, total):
+        nonlocal next_report
+        if time.monotonic() < next_report and current != total:
+            return
+        try:
+            response = requests.post(
+                url, headers={"X-Progress-Token": token},
+                data={"current": current, "total": total},
+                timeout=(1, 1), allow_redirects=False,
+            )
+            next_report = time.monotonic() + (2 if response.status_code == 200 else 30)
+        except requests.RequestException:
+            # Progress delivery is best effort. Continue generating the MIDI.
+            next_report = time.monotonic() + 30
+
+    return report
+
+
+def _transcribe(audio_url, progress_token=None):
     from transcribeapp.tasks import transcribe_audio
 
     with tempfile.TemporaryDirectory() as directory:
@@ -125,18 +151,19 @@ def _transcribe(audio_url):
         midi_path = transcribe_audio(
             str(audio_path),
             directory,
+            progress_callback=_progress_reporter(progress_token),
             max_duration=int(os.getenv("MAX_AUDIO_DURATION_SECONDS", "600")),
         )
         return base64.b64encode(Path(midi_path).read_bytes()).decode("ascii")
 
 
 @app.remote(benchmark_dataset=[{"audio_url": None}], benchmark_runs=3)
-async def transcribe(audio_url: str | None) -> str | dict:
+async def transcribe(audio_url: str | None, progress_token: str | None = None) -> str | dict:
     from transcribeapp.tasks import InvalidAudioError
 
     async with app.get_context(MT3Context):
         try:
-            return await asyncio.to_thread(_transcribe, audio_url)
+            return await asyncio.to_thread(_transcribe, audio_url, progress_token)
         except InvalidAudioError as exc:
             return {"invalid_audio": str(exc)}
         except Exception as exc:

@@ -73,6 +73,20 @@ To switch back, clear `VAST_ENDPOINT_NAME` and run `runworker` on a host
 with the local MT3 dependencies and checkpoint. Stop the Vast dispatcher
 before switching if all new jobs should use local inference.
 
+## Enable inference progress
+
+Deploy the web service and run migrations first. Set `VAST_PROGRESS_URL` to
+the public HTTPS progress endpoint (on production, `https://pyaar.ai/transcribe/progress/`)
+when registering the updated Vast deployment. Once the workers support the
+optional `progress_token` argument, set `VAST_CHUNK_PROGRESS=true` and
+recreate both dispatchers. Disable this dispatcher setting before rolling
+the GPU deployment back to a version without that argument.
+
+The model reports its total after spectrogram preparation, then reports
+decoded chunks. A token is valid only for the current inference attempt.
+The browser polls the existing status endpoint. The MIDI becomes available
+after decoding, serialization, and the result upload finish.
+
 ## Validate the first deployment
 
 1. Upload a four-second melody and enqueue transcription. Confirm the job

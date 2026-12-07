@@ -112,6 +112,41 @@ class WorkerDispatchTests(TestCase):
         completed.assert_not_called()
         progress.assert_called_once_with(str(audio.pk), 0, 1)
 
+    @override_settings(VAST_CHUNK_PROGRESS=True)
+    def test_vast_chunk_progress_reaches_status_for_current_attempt(self):
+        audio = AudioMIDI.objects.create(status=AudioMIDI.Status.PROCESSING)
+        command = WorkerCommand()
+        old_token = uuid.uuid4()
+
+        def infer(task_id, output_dir, token):
+            url = reverse("worker_progress")
+            def report(capability, current, total):
+                return self.client.post(url, {"current": current, "total": total},
+                                        HTTP_X_PROGRESS_TOKEN=str(capability)).status_code
+
+            self.assertEqual(self.client.post(url).status_code, 403)
+            self.assertEqual(report(token, 6, 5), 400)
+            self.assertEqual(report(token, 0, 5), 200)
+            self.assertEqual(report(token, 2, 5), 200)
+            self.assertEqual(report(token, 1, 5), 200)
+            self.assertEqual(report(old_token, 5, 5), 200)
+            state = self.client.get(reverse("audio_status", args=[audio.pk])).json()
+            self.assertEqual((state["current_chunk"], state["total_chunks"]), (2, 5))
+            self.assertFalse(state["has_midi"])
+            self.assertEqual(report(token, 5, 5), 200)
+            return Path(output_dir) / "test.midi"
+
+        with (
+            patch("transcribeapp.management.commands.runworker.transcribe_via_vast",
+                  side_effect=infer),
+            patch.object(command, "_upload_result"),
+            patch("transcribeapp.management.commands.runworker.mark_completed"),
+        ):
+            command._process_task(str(audio.pk), {"payload": {"type": "transcribe"}})
+        audio.refresh_from_db()
+        self.assertIsNone(audio.progress_token)
+        self.assertEqual((audio.current_chunk, audio.total_chunks), (5, 5))
+
     @override_settings(VAST_ENDPOINT_NAME="")
     @patch("transcribeapp.management.commands.runworker.mark_completed")
     @patch("transcribeapp.management.commands.runworker.transcribe_audio")

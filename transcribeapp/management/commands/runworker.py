@@ -163,8 +163,20 @@ class Command(BaseCommand):
             elif task_type == "transcribe":
                 use_vast = bool(settings.VAST_ENDPOINT_NAME)
                 if use_vast:
-                    publish_progress(task_id, 0, 1)
-                    midi_path = transcribe_via_vast(task_id, tmpdir)
+                    progress_token = None
+                    if settings.VAST_CHUNK_PROGRESS:
+                        progress_token = uuid.uuid4()
+                        job = AudioMIDI.objects.filter(pk=task_id).exclude(
+                            status=AudioMIDI.Status.COMPLETED
+                        )
+                        job.update(progress_token=progress_token, current_chunk=0, total_chunks=0)
+                    else:
+                        publish_progress(task_id, 0, 1)
+                    try:
+                        midi_path = transcribe_via_vast(task_id, tmpdir, progress_token)
+                    finally:
+                        if progress_token:
+                            job.filter(progress_token=progress_token).update(progress_token=None)
                 else:
                     audio_path = self._download_audio(
                         state["payload"]["audio_url"], tmpdir
@@ -177,7 +189,7 @@ class Command(BaseCommand):
                         audio_path, tmpdir, progress_callback=progress_callback
                     )
                 self._upload_result(task_id, result_status, midi_path)
-                if use_vast:
+                if use_vast and not settings.VAST_CHUNK_PROGRESS:
                     publish_progress(task_id, 1, 1)
 
             else:
